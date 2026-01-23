@@ -22,9 +22,12 @@ angle = lambda v: np.degrees(np.arctan2(v[1], v[0]))
 
 node_degree = {}
 
+# Cache for symbol search roots to avoid repeated filesystem scans.
 SYMBOL_SEARCH_DIRS = None
 
 def normalize_symbol_name(sym_name):
+    
+    # Normalize separators and enforce the .asy extension for a stable key.
     
     sym_name = sym_name.strip()
     sym_name = re.sub(r"[\\\\/]+", "/", sym_name)
@@ -35,6 +38,8 @@ def normalize_symbol_name(sym_name):
     return sym_name
 
 def get_symbol_search_dirs():
+    
+    # Build search roots from env overrides and common LTspice install paths.
     
     global SYMBOL_SEARCH_DIRS
     
@@ -88,6 +93,8 @@ def get_symbol_search_dirs():
 
 def resolve_symbol_path(sym_name, local_dir):
     
+    # Resolve a symbol name to an existing .asy path (local first, then LTspice).
+    
     sym_rel = normalize_symbol_name(sym_name)
     
     candidates = []
@@ -120,6 +127,8 @@ def rotate_vec(vec, deg):
 
 def name_of_component(component):
     
+    # Make a TikZ pic name from the symbol key/path (no slashes or drive letter).
+    
     component = str(component)
     component = component.replace("\\", "/")
     component = component.replace(":", "")
@@ -139,6 +148,7 @@ def add_symbol(symfile, symkey=None):
     if symkey is None:
         symkey = symfile
     
+    # Track symbols by key so the pic name does not depend on filesystem paths.
     tikzset_defs.add(symkey)
     
 #     \tikzset{ pics/res.asy/.style args={#1/#2}{
@@ -331,12 +341,14 @@ def parse_circuit(circuit, component_name, component_value, local_dir):
             # elif sys.platform == "win32":
             #     os.chdir(os.path.expanduser('~') + "/Documents/LTspiceXVII/lib/sym")
             
+            # Symbol names in .asc can include subfolders (e.g., OpAmps\\UniversalOpAmp).
             sym_name = cmd[1]
             
             coords = np.array( [coord(i) for i in cmd[2:4]] )
             
             angle = int(cmd[4][1:])
             
+            # Use the normalized name as a stable key for the TikZ pic.
             symkey = normalize_symbol_name(sym_name)
             symfile = resolve_symbol_path(sym_name, local_dir)
             
@@ -393,6 +405,7 @@ def parse_circuit(circuit, component_name, component_value, local_dir):
                     break
             
             if symfile is None:
+                # Warn and skip to avoid crashing on missing symbols.
                 print(f"Warning: symbol file not found for {sym_name}", file=sys.stderr)
                 continue
             
