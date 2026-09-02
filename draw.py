@@ -67,6 +67,15 @@ def get_symbol_search_dirs():
         home / "Documents" / "LTspiceXVII" / "lib" / "sym",
         home / "Documents" / "LTspice" / "lib" / "sym",
     ]
+
+    # LTspice uses a different default location on macOS.  Linux builds and
+    # Wine installations commonly keep the same Documents layout as Windows.
+    if sys.platform == "darwin":
+        candidates.append(
+            home / "Library" / "Application Support" / "LTspice" / "lib" / "sym"
+        )
+    elif sys.platform.startswith("linux"):
+        candidates.append(home / "Documents" / "LTspiceXVII" / "lib" / "sym")
     
     localapp = os.environ.get("LOCALAPPDATA")
     if localapp:
@@ -84,7 +93,7 @@ def get_symbol_search_dirs():
         candidates.append(Path(programfilesx86) / "Analog Devices" / "LTspice" / "lib" / "sym")
     
     for candidate in candidates:
-        if candidate.is_dir():
+        if candidate.is_dir() and candidate not in paths:
             paths.append(candidate)
     
     SYMBOL_SEARCH_DIRS = paths
