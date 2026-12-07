@@ -1,5 +1,6 @@
 from pathlib import Path
 import glob, os
+import re
 import sys
 import numpy as np
 
@@ -21,6 +22,106 @@ angle = lambda v: np.degrees(np.arctan2(v[1], v[0]))
 
 node_degree = {}
 
+# Cache for symbol search roots to avoid repeated filesystem scans.
+SYMBOL_SEARCH_DIRS = None
+
+def normalize_symbol_name(sym_name):
+    
+    # Normalize separators and enforce the .asy extension for a stable key.
+    
+    sym_name = sym_name.strip()
+    sym_name = re.sub(r"[\\\\/]+", "/", sym_name)
+    
+    if not sym_name.lower().endswith(".asy"):
+        sym_name += ".asy"
+    
+    return sym_name
+
+def get_symbol_search_dirs():
+    
+    # Build search roots from env overrides and common LTspice install paths.
+    
+    global SYMBOL_SEARCH_DIRS
+    
+    if SYMBOL_SEARCH_DIRS is not None:
+        return SYMBOL_SEARCH_DIRS
+    
+    paths = []
+    
+    env_vars = ("LTSPICE_SYM_PATH", "LTSPICE_LIB_SYM", "LTSPICE_SYM_DIRS")
+    
+    for env_var in env_vars:
+        env_value = os.environ.get(env_var)
+        if not env_value:
+            continue
+        for path in env_value.split(os.pathsep):
+            if not path:
+                continue
+            p = Path(path).expanduser()
+            if p.is_dir():
+                paths.append(p)
+    
+    home = Path.home()
+    
+    candidates = [
+        home / "Documents" / "LTspiceXVII" / "lib" / "sym",
+        home / "Documents" / "LTspice" / "lib" / "sym",
+    ]
+
+    # LTspice uses a different default location on macOS.  Linux builds and
+    # Wine installations commonly keep the same Documents layout as Windows.
+    if sys.platform == "darwin":
+        candidates.append(
+            home / "Library" / "Application Support" / "LTspice" / "lib" / "sym"
+        )
+    elif sys.platform.startswith("linux"):
+        candidates.append(home / "Documents" / "LTspiceXVII" / "lib" / "sym")
+    
+    localapp = os.environ.get("LOCALAPPDATA")
+    if localapp:
+        candidates.append(Path(localapp) / "LTspice" / "lib" / "sym")
+        candidates.append(Path(localapp) / "Programs" / "LTspice" / "lib" / "sym")
+    
+    programfiles = os.environ.get("PROGRAMFILES")
+    if programfiles:
+        candidates.append(Path(programfiles) / "LTspice" / "lib" / "sym")
+        candidates.append(Path(programfiles) / "Analog Devices" / "LTspice" / "lib" / "sym")
+    
+    programfilesx86 = os.environ.get("PROGRAMFILES(X86)")
+    if programfilesx86:
+        candidates.append(Path(programfilesx86) / "LTspice" / "lib" / "sym")
+        candidates.append(Path(programfilesx86) / "Analog Devices" / "LTspice" / "lib" / "sym")
+    
+    for candidate in candidates:
+        if candidate.is_dir() and candidate not in paths:
+            paths.append(candidate)
+    
+    SYMBOL_SEARCH_DIRS = paths
+    
+    return SYMBOL_SEARCH_DIRS
+
+def resolve_symbol_path(sym_name, local_dir):
+    
+    # Resolve a symbol name to an existing .asy path (local first, then LTspice).
+    
+    sym_rel = normalize_symbol_name(sym_name)
+    
+    candidates = []
+    
+    if local_dir:
+        candidates.append(Path(local_dir) / sym_rel)
+    
+    candidates.append(Path(sym_rel))
+    
+    for base in get_symbol_search_dirs():
+        candidates.append(Path(base) / sym_rel)
+    
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    
+    return None
+
 def cleanup_text(text):
     
     text = text.replace("_", "\\_")
@@ -34,6 +135,13 @@ def rotate_vec(vec, deg):
     return np.dot(rot, vec)
 
 def name_of_component(component):
+    
+    # Make a TikZ pic name from the symbol key/path (no slashes or drive letter).
+    
+    component = str(component)
+    component = component.replace("\\", "/")
+    component = component.replace(":", "")
+    
     return component.replace("/", "-")
 
 def tikz_add(s):
@@ -42,11 +150,15 @@ def tikz_add(s):
     
     TIKZCODE += s + "\n"
     
-def add_symbol(symfile):
+def add_symbol(symfile, symkey=None):
     
     global TIKZSET
     
-    tikzset_defs.add(symfile)
+    if symkey is None:
+        symkey = symfile
+    
+    # Track symbols by key so the pic name does not depend on filesystem paths.
+    tikzset_defs.add(symkey)
     
 #     \tikzset{ pics/res.asy/.style args={#1/#2}{
 # code={
@@ -57,7 +169,7 @@ def add_symbol(symfile):
 
     with open(symfile, "r") as f:
         
-        TIKZSET += "\\tikzset{ pics/" + name_of_component(symfile) + "/.style args={#1*^*#2}{code={"
+        TIKZSET += "\\tikzset{ pics/" + name_of_component(symkey) + "/.style args={#1*^*#2}{code={"
         
         for i in f.read().split("\n"):
             
@@ -121,22 +233,25 @@ def add_symbol(symfile):
                 
         TIKZSET += "}}}\n"
 
-def draw_symbol(symfile, loc, angle, data0, data3):
+def draw_symbol(symfile, loc, angle, data0, data3, symkey=None):
     
     global TIKZCODE
+    
+    if symkey is None:
+        symkey = symfile
     
     if data0==None: data0 = ""
     if data3==None: data3 = ""
     
     data0, data3 = cleanup_text(data0), cleanup_text(data3)
     
-    if symfile in tikzset_defs:
+    if symkey in tikzset_defs:
         # place in circ
         pass
     else:
-        add_symbol(symfile)
+        add_symbol(symfile, symkey)
             
-    tikz_add(f"\path[rotate around ={'{'}{angle}:({loc[0]}, {loc[1]}){'}'}, anchor=west, transform shape] ({loc[0]}, {loc[1]}) pic{{{name_of_component(symfile)}={data0}*^*{data3}}};")
+    tikz_add(f"\path[rotate around ={'{'}{angle}:({loc[0]}, {loc[1]}){'}'}, anchor=west, transform shape] ({loc[0]}, {loc[1]}) pic{{{name_of_component(symkey)}={data0}*^*{data3}}};")
 
 def incremenet_node_degree(p):
             
@@ -235,20 +350,16 @@ def parse_circuit(circuit, component_name, component_value, local_dir):
             # elif sys.platform == "win32":
             #     os.chdir(os.path.expanduser('~') + "/Documents/LTspiceXVII/lib/sym")
             
+            # Symbol names in .asc can include subfolders (e.g., OpAmps\\UniversalOpAmp).
+            sym_name = cmd[1]
+            
             coords = np.array( [coord(i) for i in cmd[2:4]] )
             
             angle = int(cmd[4][1:])
             
-            # check if symbol
-            path = Path(local_dir + "/" + cmd[1]+".asy")
-            
-            # try:
-            #     symfile = glob.glob(cmd[1].lower()+".asy")[0]
-            # except:
-            #     symfile = glob.glob(local_dir + "/" + cmd[1].lower()+".asy")[0]
-            
-            if not path.is_file():
-                path = Path(cmd[1]+".asy")
+            # Use the normalized name as a stable key for the TikZ pic.
+            symkey = normalize_symbol_name(sym_name)
+            symfile = resolve_symbol_path(sym_name, local_dir)
             
             klocal = 0
             
@@ -302,7 +413,12 @@ def parse_circuit(circuit, component_name, component_value, local_dir):
                 elif cmd[0] not in {"WINDOW"}:
                     break
             
-            draw_symbol(symfile, coords, angle, data0, data3)
+            if symfile is None:
+                # Warn and skip to avoid crashing on missing symbols.
+                print(f"Warning: symbol file not found for {sym_name}", file=sys.stderr)
+                continue
+            
+            draw_symbol(symfile, coords, angle, data0, data3, symkey=symkey)
             
             
             
